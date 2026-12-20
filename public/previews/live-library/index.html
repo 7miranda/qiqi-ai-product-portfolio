@@ -85,6 +85,16 @@ aside #notes,aside #summary,[hidden]{display:none!important}
 #saved mark{cursor:text}
 #saved .snippet p::selection,#saved mark::selection{background:#5a42b7;color:white}
 #shelf .markTools button{touch-action:manipulation}
+#teamOpen,#team button{color:var(--p);font-size:14px;cursor:pointer}
+#shelfTitle{flex-wrap:wrap}
+#team{width:min(92vw,560px);max-height:85dvh;overflow:auto;color:inherit;border:0;border-radius:18px;padding:22px}
+#team::backdrop{background:#19183360}
+#team p{font-size:13px;line-height:1.65;color:var(--sub)}
+#teamList button{display:block;width:100%;padding:14px 0;text-align:left;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#team input,#team textarea{display:block;box-sizing:border-box;width:100%;padding:10px;border-radius:9px;border:1px solid var(--line);margin:5px 0 12px;font:inherit}
+#teamForm{margin-top:16px}
+#team #teamSave{padding:9px 14px;border-radius:9px;background:var(--p);color:white}
+#team #teamMsg{color:#9b422b;user-select:text;overflow-wrap:anywhere}
 </style>
 <body><header><div class="brand"><i data-icon="wave"></i><strong>直播话术库</strong></div>
 <label class="search"><i data-icon="search"></i><input type="search" id="query" aria-label="搜索原文、标题和旁注" placeholder="搜索原文、标题和旁注…" autocomplete="off"><kbd>/</kbd></label>
@@ -107,7 +117,7 @@ aside #notes,aside #summary,[hidden]{display:none!important}
 <div class="heading" id="top"><i data-icon="text"></i>连续原文<small>机器转写 · 说话人待辨</small><button id="clipSelection" title="点首句，按住 Shift 点末句，也可拖选文字" disabled>摘到右侧</button><label><input type="checkbox" id="follow" checked>跟随播放</label></div>
 <div id="rangeBar"><span id="rangeHint">点首句，再按 Shift 点末句连选 · ⌘ / Ctrl 点选多句</span><button id="clearRange" hidden>取消选择</button></div>
 <section id="story" tabindex="0" aria-label="原文"></section></div>
-<aside class="panel"><div id="shelfTitle">我的存档 <span id="mineCount">0</span><label class="markFilter"><input type="checkbox" id="marksOnly">只看重点</label></div>
+<aside class="panel"><div id="shelfTitle">我的存档 <span id="mineCount">0</span><button id="teamOpen">共享存档</button><label class="markFilter"><input type="checkbox" id="marksOnly">只看重点</label></div>
 <span id="segments" hidden></span>
 <div id="shelf">
 <div class="shelfHead"><strong id="trayCount"></strong><button class="primary" id="archiveSave">分类保存</button></div>
@@ -140,6 +150,19 @@ aside #notes,aside #summary,[hidden]{display:none!important}
   <div id="editError" role="alert"></div>
   <div class="shelfHead"><button type="button" id="cancelText">取消</button><button type="submit" id="saveText">保存修改</button></div>
  </form>
+</dialog>
+<dialog id="team">
+<div class="shelfHead"><strong>共享存档</strong><button id="teamClose">关闭</button></div>
+<p id="teamInfo">请打开邀请人发来的完整 HTTPS 邀请链接，在邀请页中一起编辑。个人存档不会自动共享。</p>
+<div id="teamView" hidden>
+<div class="shelfHead"><button id="teamNew">＋ 新增话术</button><button id="teamCopy">复制邀请链接</button></div>
+<div id="teamList"></div>
+<form id="teamForm" hidden>
+<label>标题<input id="teamName" required maxlength="120"></label>
+<label>分类<input id="teamTags" maxlength="300" placeholder="如 表白、举头像 Q 新人"></label>
+<label>话术<textarea id="teamBody" required maxlength="50000" rows="9"></textarea></label>
+<div class="shelfHead"><button type="button" id="teamCancel">取消</button><button id="teamSave">保存给所有受邀人</button></div>
+</form></div><p id="teamMsg" role="status"></p>
 </dialog>
 <div id="summary"></div><div id="notes"></div></aside>
 </main>
@@ -739,6 +762,10 @@ if(mark){
     part.querySelector('.clipActions').append(btn('编辑文字',()=>editClip(el,a.id,i)))
     drawMarks(part.querySelector('p'),c);el.append(part)
    }
+   if(ticket)actions.append(btn('复制到共享存档',()=>{
+    if(editing){team.showModal();return}
+    team.showModal();editShared({name:a.name,tags:a.tags.join('、'),body:fullText(a)})
+   }))
    actions.append(btn('复制话术',async()=>{
     try{await navigator.clipboard.writeText(fullText(a));toast('已复制话术')}
     catch{
@@ -887,6 +914,66 @@ if(mark){
  $('exportMine').onclick=()=>{
   const text=state.entries.map(a=>a.name+'\n分类　'+a.tags.join('、')+'\n\n'+a.clips.map(c=>c.who+' · '+c.title+' · '+fmt(c.time)+'\n'+c.text).join('\n\n')).join('\n\n────────────\n\n')
   const a=node('a');a.download='我的直播话术存档.txt';a.href=URL.createObjectURL(new Blob(['\uFEFF',text],{type:'text/plain;charset=utf-8'}));a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
+ }
+ const invitedHost=location.hostname.endsWith('.trycloudflare.com')&&location.protocol==='https:'||location.origin==='http://127.0.0.1:18772'
+ const incoming=location.hash.match(/^#invite=([\w-]{43})$/)
+ const ticket=invitedHost&&(incoming?.[1]||sessionStorage.getItem('teamTicket'))
+ const team=$('team'),form=$('teamForm'),msg=$('teamMsg')
+ let editing=null,latest='',pending=false
+ function editShared(item={}){
+  editing=item
+  $('teamName').value=item.name||'';$('teamTags').value=item.tags||'';$('teamBody').value=item.body||''
+  $('teamList').hidden=true;form.hidden=false;$('teamNew').disabled=true;msg.textContent=''
+ }
+ function closeShared(){
+  editing=null;form.hidden=true;$('teamList').hidden=false;$('teamNew').disabled=false
+ }
+ function renderShared(items){
+  const raw=JSON.stringify(items)
+  if(raw===latest)return
+  latest=raw
+  $('teamList').replaceChildren(...items.map(a=>btn(a.name+'　·　'+a.tags+'　›',()=>editShared(a))))
+  if(!items.length)$('teamList').append(node('p','还没有共享话术。点击「新增话术」，或回到个人存档选择一条复制到这里。'))
+ }
+ async function syncShared(save=false){
+  if(pending||!ticket||!team.open)return
+  pending=true;$('teamSave').disabled=true
+  try{
+   const options={headers:{Authorization:'Bearer '+ticket},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(12000)}
+   if(save){
+    options.method='POST'
+    options.body=JSON.stringify({id:editing.id,rev:editing.rev,name:$('teamName').value.trim(),tags:$('teamTags').value.trim(),body:$('teamBody').value})
+   }
+   const res=await fetch('/api/notes',options)
+   if(res.status===409){
+    msg.textContent='对方刚刚修改过。已保留你输入的文字，继续保存会新增一份副本。'
+    editing={};$('teamName').value=($('teamName').value.slice(0,114)+'（副本）');return
+   }
+   if(!res.ok)throw Error()
+   const items=await res.json()
+   if(save){closeShared();msg.textContent='已保存到共享存档'}
+   if(!editing)renderShared(items)
+   $('teamInfo').textContent='已连接 · 每 3 秒刷新列表。所有持有邀请链接的人均可编辑。'
+  }catch{
+   $('teamInfo').textContent='暂时无法连接，请检查主机或重新获取邀请链接。'
+   if(save)msg.textContent='保存未确认，内容已保留，请先核对列表。'
+  }finally{pending=false;$('teamSave').disabled=false}
+ }
+ $('teamOpen').onclick=()=>{team.showModal();syncShared()}
+ $('teamClose').onclick=()=>team.close()
+ $('teamCancel').onclick=()=>{closeShared();msg.textContent='';syncShared()}
+ $('teamNew').onclick=()=>editShared()
+ form.onsubmit=e=>{e.preventDefault();syncShared(true)}
+ if(ticket){
+  sessionStorage.setItem('teamTicket',ticket)
+  $('teamView').hidden=false
+  $('teamCopy').onclick=async()=>{
+   const link=location.origin+'/#invite='+ticket
+   try{await navigator.clipboard.writeText(link);msg.textContent='邀请链接已复制，仅发给受邀人'}
+   catch{msg.textContent=link}
+  }
+  setInterval(()=>{if(!editing&&team.open&&!document.hidden)syncShared()},3000)
+  if(incoming){history.replaceState(null,'','/');$('teamOpen').click()}
  }
  load();paint()
 })()
