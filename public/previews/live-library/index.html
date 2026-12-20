@@ -114,7 +114,8 @@ aside #notes,aside #summary,[hidden]{display:none!important}
 <div id="tray"></div>
 <div class="shelfHead"><select id="archiveFilter" aria-label="筛选存档分类"></select><button id="exportMine">导出全部 TXT</button></div>
 <div id="saved"></div>
-<small>存档仅保存在此浏览器，换设备或清理数据前请导出。</small>
+<div class="shelfHead"><button id="backupMine">备份存档</button><button id="restoreMine">导入旧存档</button><input type="file" id="mineFile" accept=".json" hidden></div>
+<small>仅存于当前浏览器。换网址或设备时，先在原页面备份，再在这里导入。合并保留双方内容。</small>
 </div>
 <dialog id="archiveModal" aria-labelledby="archiveHeading">
 <form id="archiveForm">
@@ -836,6 +837,52 @@ if(mark){
   if(!commit(next))return
   if(!editId)$('marksOnly').checked=false
   $('archiveModal').close();if(!tags.includes($('archiveFilter').value))$('archiveFilter').value='';paint();$('saved').scrollTop=0;toast('已保存到「我的存档」')
+ }
+ $('backupMine').onclick=()=>{
+  if(!state.entries.length&&!state.draft.length)return toast('这里还没有存档，请在原页面备份')
+  const a=node('a')
+  a.download='话术存档-'+Date.now()+'.json'
+  a.href=URL.createObjectURL(new Blob([JSON.stringify({format:key,...state})],{type:'application/json'}))
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)
+ }
+ $('restoreMine').onclick=()=>$('mineFile').click()
+ function validClip(c){
+  let end=0
+  return c&&[c.key,c.who,c.title,c.text].every(x=>typeof x==='string')&&Number.isFinite(c.time)&&
+   (c.marks===undefined||Array.isArray(c.marks)&&c.marks.every(m=>{
+    if(!Array.isArray(m))return false
+    const [a,b,color]=m
+    if(!Number.isInteger(a)||!Number.isInteger(b)||a<end||a>=b||b>c.text.length||!Object.hasOwn(inks,color))return false
+    end=b;return true
+   }))
+ }
+ $('mineFile').onchange=async ev=>{
+  const file=ev.target.files[0];ev.target.value=''
+  if(!file)return
+  try{
+   if(file.size>10000000)throw Error()
+   const data=JSON.parse(await file.text())
+   if(data.format!==key||!Array.isArray(data.entries)||!Array.isArray(data.draft)||
+    !data.draft.every(validClip)||!data.entries.every(a=>a&&Number.isSafeInteger(a.id)&&
+     typeof a.name==='string'&&Array.isArray(a.tags)&&a.tags.every(t=>typeof t==='string')&&
+     Array.isArray(a.clips)&&a.clips.length&&a.clips.every(validClip)))throw Error()
+   const ids=new Set(state.entries.map(a=>a.id))
+   const signature=({name,tags,clips})=>JSON.stringify([name,tags,clips])
+   const seen=new Set(state.entries.map(signature)),extra=[]
+   for(const a of data.entries){
+    if(seen.has(signature(a)))continue
+    seen.add(signature(a))
+    if(ids.has(a.id)){a.id=Date.now();while(ids.has(a.id))a.id++}
+    ids.add(a.id);extra.push(a)
+   }
+   const draft=[...state.draft]
+   for(const c of data.draft)if(!draft.some(d=>d.key===c.key&&d.time===c.time&&d.text===c.text))draft.push(c)
+   const count=draft.length-state.draft.length
+   if(!extra.length&&!count)return toast('没有新内容，已有存档保持不变')
+   if(!commit({entries:[...extra,...state.entries],draft}))return
+   $('archiveFilter').value='';$('marksOnly').checked=false;paint()
+   toast('已合并 '+extra.length+' 条存档、'+count+' 段待保存话术')
+  }catch{toast('无法读取，请选择「备份存档」生成的 JSON 文件')}
  }
  $('exportMine').onclick=()=>{
   const text=state.entries.map(a=>a.name+'\n分类　'+a.tags.join('、')+'\n\n'+a.clips.map(c=>c.who+' · '+c.title+' · '+fmt(c.time)+'\n'+c.text).join('\n\n')).join('\n\n────────────\n\n')
