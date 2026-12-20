@@ -131,6 +131,17 @@ body:has(#archiveReader[open]){overflow:hidden}
 body:has(#archiveReader[open]) #clipEditor{width:min(95vw,920px);max-width:95vw}
 body:has(#archiveReader[open]) #clipText{height:60dvh;font-size:19px;line-height:1.8}
 @media(max-width:550px){.readerTop{gap:9px;padding:12px}.readerTop strong{font-size:16px}#exitReader,#readerEdit{font-size:13px;padding:8px}}
+.findBar{display:flex;gap:8px;align-items:center;background:#f6f6fc;border:1px solid #e1dfef;border-radius:10px;padding:4px 9px;flex:none}
+.findBar:focus-within{border-color:#8066ef}
+#shelf .findBar select{width:auto;flex:none;background:none;border:0;border-right:1px solid #dfdcef;color:#5842bd;border-radius:0;padding:6px 4px}
+#archiveSearch{flex:1;min-width:0;background:none;border:0;outline:0;font:inherit;font-size:14px;padding:5px 0}
+#hitCount{white-space:nowrap}
+#saved .hasHit{flex-wrap:wrap}
+#saved .hasHit b{flex:1;min-width:0}
+.hitLine{display:block;flex-basis:100%;overflow-wrap:anywhere;font-weight:400;line-height:1.65;font-size:14px;color:var(--ink)}
+#saved .recResult{display:grid;gap:5px;text-align:left;width:100%;padding:12px 8px;border-bottom:1px solid var(--line);color:var(--ink);font-size:15px;line-height:1.65}
+#saved .recResult:hover{background:var(--pale)}
+.hitLine mark{background:#ffe79b}
 </style>
 <body><header><div class="brand"><i data-icon="wave"></i><strong>直播话术库</strong></div>
 <label class="search"><i data-icon="search"></i><input type="search" id="query" aria-label="搜索原文、标题和旁注" placeholder="搜索原文、标题和旁注…" autocomplete="off"><kbd>/</kbd></label>
@@ -159,6 +170,7 @@ body:has(#archiveReader[open]) #clipText{height:60dvh;font-size:19px;line-height
 <div class="shelfHead"><strong id="trayCount"></strong><button class="primary" id="archiveSave">分类保存</button></div>
 <div id="tray"></div>
 <div class="shelfHead"><select id="archiveFilter" aria-label="筛选存档分类"></select><button id="exportMine">导出全部 TXT</button></div>
+<div class="findBar"><select id="searchSource" aria-label="搜索范围"><option value="mine">存档</option><option value="recordings">录屏原文</option></select><input type="search" id="archiveSearch" aria-label="搜索存档和录屏" placeholder="搜标题、主播、分类或原话"><small id="hitCount" aria-live="polite"></small></div>
 <div id="saved"></div>
 <div class="shelfHead"><button id="backupMine">备份存档</button><button id="restoreMine">导入旧存档</button><input type="file" id="mineFile" accept=".json" hidden></div>
 <small>仅存于当前浏览器。换网址或设备时，先在原页面备份，再在这里导入。合并保留双方内容。</small>
@@ -523,7 +535,7 @@ $('dates').onclick=ev=>{let b=ev.target.closest('button');if(b){$('calendar').op
 function resetDate(d){day=d;cat='全部原文';$('query').value='';$('platform').selectedIndex=0;render()}
 $('guide').onclick=()=>$('popup').showModal()
 document.addEventListener('click',ev=>{if(!ev.target.closest('#calendar'))$('calendar').open=false})
-document.onkeydown=ev=>{if(document.querySelector('dialog[open]'))return;if(ev.key==='Escape')$('calendar').open=false;if(ev.key==='/'&&ev.target!==$('query')&&!$('popup').open){ev.preventDefault();$('query').focus()}}
+document.onkeydown=ev=>{if(document.querySelector('dialog[open]'))return;if(ev.key==='Escape')$('calendar').open=false;if(ev.key==='/'&&!ev.target.matches('input,textarea')&&!$('popup').open){ev.preventDefault();$('query').focus()}}
 $('query').oninput=render;$('platform').onchange=render;render()
 daily.onchange=()=>{
  const value=daily.value
@@ -789,7 +801,7 @@ if(mark){
  $('exitReader').onclick=()=>reader.close()
  reader.addEventListener('close',()=>{
   const box=$('saved')
-  $('archiveFilter').parentNode.after(box)
+  $('archiveSearch').parentNode.after(box)
   box.scrollTop=readerScroll
   box.querySelector('.expandText')?.focus({preventScroll:true})
  })
@@ -883,6 +895,72 @@ if(mark){
    el.append(actions)
    return el
  }
+ const findInput=$('archiveSearch'),source=$('searchSource'),counter=$('hitCount')
+ const norm=s=>s.toLowerCase().replace(/\s/g,'')
+ const terms=()=>findInput.value.trim().toLowerCase().split(/\s+/).filter(Boolean)
+ const media=new Map(all.filter(d=>d.src).map(d=>[d.k,d]))
+ function context(d){
+  if(!d)return ''
+  return [host(d),d.name,host(d).includes('Double Q')?'DoubleQ 大啵Q':d.g,d.day,d.pub,d.kind,d.day?.slice(5).replace('-','月')+'日'].join(' ')
+ }
+ function highlightLine(text,words){
+  const line=node('span',null,'hitLine')
+  const positions=words.map(w=>text.toLowerCase().indexOf(w)).filter(i=>i>=0)
+  if(!positions.length)return line
+  const start=Math.max(0,Math.min(...positions)-12)
+  const part=text.slice(start,start+80)
+  const escaped=words.map(w=>w.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'))
+  const re=new RegExp('('+escaped.join('|')+')','ig')
+  if(start)line.append('…')
+  part.split(re).forEach((s,i)=>line.append(i%2?node('mark',s):s))
+  if(start+80<text.length)line.append('…')
+  return line
+ }
+ function searchRecordings(words){
+  const box=$('saved')
+  if(!words.length){counter.textContent='';box.append(node('small','输入主播、日期、分类或原话。用空格组合搜索，例如「小徐 灯牌」。'));return}
+  const results=[]
+  for(const d of media.values()){
+   if(!d.uploaded)continue
+   const base=norm(context(d))
+   const missing=words.filter(w=>!base.includes(w))
+   const tags=new Map(d.events.map(([t,labels])=>[t,labels.join(' ')]))
+   for(const [t,x] of d.rows){
+    const moment=d.recorded?new Date(Date.parse(d.day+'T00:00:00Z')+(+d.k.slice(-6,-4)*3600 + +d.k.slice(-4,-2)*60 + +d.k.slice(-2)+t)*1000).toISOString().slice(0,10):d.day
+    const line=norm([x,tags.get(t),moment,moment?.slice(5).replace('-','月')+'日'].join(' '))
+    if(!missing.every(w=>line.includes(w)))continue
+    if(moment!==d.day&&words.some(w=>[d.day,d.day.slice(5).replace('-','月')+'日'].includes(w)))continue
+    results.push({d,t,x,moment})
+    if(!missing.length&&!d.recorded)break
+   }
+  }
+  counter.textContent=results.length+' 条'
+  if(!results.length){box.append(node('small','没有匹配的录屏，请换个关键词。正在录制的内容会在转写后加入。'));return}
+  let at=0
+  function more(){
+   for(const {d,t,x,moment} of results.slice(at,at+40)){
+    const row=btn('',()=>{
+     reset()
+     const item=$('list').querySelector('[data-i="'+all.indexOf(d)+'"]')
+     item.click();jump(t,true)
+     if(matchMedia('(max-width:720px)').matches)$('player').scrollIntoView()
+    })
+    row.className='recResult'
+    row.append(node('small',moment+' · '+host(d)+' · ▶ '+fmt(t)))
+    const line=highlightLine(x,words)
+    row.append(line.childNodes.length?line:node('span',x))
+    box.append(row)
+   }
+   at+=40
+   if(at<results.length){
+    const next=btn('显示更多',()=>{next.remove();more()})
+    box.append(next)
+   }
+  }
+  more()
+ }
+ findInput.oninput=()=>{paint();$('saved').scrollTop=0}
+ source.onchange=()=>{paint();$('saved').scrollTop=0}
  function paint(){
   if(reader.open)reader.close()
   $('mineCount').textContent=state.entries.length
@@ -899,9 +977,17 @@ if(mark){
   }
   f.value=v;if(f.selectedIndex<0)f.selectedIndex=0
   $('saved').replaceChildren()
+  const words=terms()
+  const recording=source.value==='recordings'
+  f.disabled=recording;$('marksOnly').disabled=recording
+  if(recording)return searchRecordings(words)
   for(const a of state.entries){
    if(f.value&&!a.tags.includes(f.value))continue
    if($('marksOnly').checked&&!hasMarks(a))continue
+   if(words.length){
+    const index=norm([a.name,...a.tags,...a.clips.flatMap(c=>[c.who,c.title,c.text,context(media.get(c.key))])].join(' '))
+    if(!words.every(w=>index.includes(w)))continue
+   }
    const el=node('div',null,'stash')
    const row=btn('',()=>{
     const expanded=row.getAttribute('aria-expanded')==='true'
@@ -914,6 +1000,22 @@ if(mark){
     row.setAttribute('aria-expanded','true')
     el.append(detail(a))
     $('saved').scrollTop=el.offsetTop-$('saved').offsetTop
+    if(words.length){
+     const box=$('saved')
+     const part=[...el.querySelectorAll('.snippet p')].find(p=>words.some(w=>p.textContent.toLowerCase().includes(w)))
+     if(part){
+      const walker=document.createTreeWalker(part,NodeFilter.SHOW_TEXT)
+      while(walker.nextNode()){
+       const n=walker.currentNode
+       const word=words.find(w=>n.data.toLowerCase().includes(w))
+       if(!word)continue
+       const r=document.createRange(),i=n.data.toLowerCase().indexOf(word)
+       r.setStart(n,i);r.setEnd(n,i+word.length)
+       if(r.getBoundingClientRect().bottom>box.getBoundingClientRect().bottom)box.scrollTop+=r.getBoundingClientRect().top-box.getBoundingClientRect().top-el.querySelector('.markBar').offsetHeight-18
+       break
+      }
+     }
+    }
    })
    row.className='stashRow'
    row.title=a.name
@@ -921,9 +1023,15 @@ if(mark){
    const flag=node('span','重点','inkFlag')
    flag.hidden=!hasMarks(a)
    row.append(node('b',a.name),flag,node('small',a.clips.length+' 段'))
+   if(words.length){
+    const match=a.clips.find(c=>words.some(w=>c.text.toLowerCase().includes(w)))
+    if(match){row.classList.add('hasHit');row.append(highlightLine(match.text,words))}
+   }
    el.append(row);$('saved').append(el)
   }
-  if(!$('saved').childElementCount&&$('marksOnly').checked)$('saved').append(node('small','当前没有标过重点的存档。取消「只看重点」可查看全部。'))
+  counter.textContent=words.length?$('saved').childElementCount+' 条':''
+  if(words.length&&!$('saved').childElementCount)$('saved').append(node('small','当前筛选下没有匹配存档，试试其他关键词或切换到录屏原文。'))
+  else if(!$('saved').childElementCount&&$('marksOnly').checked)$('saved').append(node('small','当前没有标过重点的存档。取消「只看重点」可查看全部。'))
   else if(!state.entries.length)$('saved').append(node('small','分类保存后，可在这里筛选和回听。'))
  }
  $('marksOnly').onchange=paint
@@ -964,7 +1072,7 @@ if(mark){
   const next=editId?{...state,entries:state.entries.map(a=>a.id===editId?{...a,tags,name}:a)}:
    {draft:[],entries:[{id:Date.now(),name,tags,clips:state.draft},...state.entries]}
   if(!commit(next))return
-  if(!editId)$('marksOnly').checked=false
+  if(!editId){$('marksOnly').checked=false;source.value='mine';findInput.value=''}
   $('archiveModal').close();if(!tags.includes($('archiveFilter').value))$('archiveFilter').value='';paint();$('saved').scrollTop=0;toast('已保存到「我的存档」')
  }
  $('backupMine').onclick=()=>{
